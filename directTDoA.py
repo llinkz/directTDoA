@@ -147,13 +147,13 @@ class CheckUpdate(threading.Thread):
         super(CheckUpdate, self).__init__()
 
     def run(self):
-        APP.gui.writelog("Checking if http://kiwisdr.com/public is up ...")
+        APP.gui.writelog("Checking if http://rx.linkfanel.net/kiwisdr_com.js is up ...")
         try:
-            requests.get("http://kiwisdr.com/public", timeout=2)
+            requests.head("http://rx.linkfanel.net/kiwisdr_com.js", timeout=5)
             APP.gui.writelog("Ok looks good, KiwiSDR node listing update started ...")
             RunUpdate().run()
         except requests.ConnectionError:
-            APP.gui.writelog("http://kiwisdr.com/public is not reachable. try again later.")
+            APP.gui.writelog("http://rx.linkfanel.net/kiwisdr_com.js is not reachable. try again later.")
             APP.gui.start_rec_button.configure(state="normal")
             APP.gui.start_tdoa_button.configure(state="normal")
             APP.gui.update_button.configure(state="normal")
@@ -172,20 +172,29 @@ class RunUpdate(threading.Thread):
             out = []
             tdoa_id_list = []
             # Get data from website source
-            req = requests.get("http://kiwisdr.com/public/")
-            # Get kiwisdr listing from kiwisdr.com/public and convert to JSON
-            for html in req.text.split("<div class='cl-entry'>")[1:]:
+            # rx.kiwisdr.com (formerly kiwisdr.com/public) now answers scripts with a bot check instead of the
+            # listing; rx.linkfanel.net republishes the same listing every hour as a JavaScript file
+            req = requests.get("http://rx.linkfanel.net/kiwisdr_com.js", timeout=30)
+            src = req.text
+            listing = json.loads(re.sub(r",\s*(?=[\]}])", "", src[src.index("["):src.rindex("]") + 1]))
+            for node in listing:
+                if node.get("offline", "no") != "no":
+                    continue
                 rx = {}
-                for m in re.finditer("<!-- (id|fixes_min|tdoa_id|gps|name|snr)=(.*) -->", html):
-                    rx[m.group(1)] = m.group(2)
-                for n in re.finditer("<a href='(http|https)://(.*)' .+<br>", html):
-                    rx['url'] = n.group(2).strip()
-                if rx["fixes_min"] > "20":
+                for key in ("id", "fixes_min", "tdoa_id", "gps", "name", "snr"):
+                    rx[key] = u"%s" % (node.get(key, u""),)
+                # host:port without scheme, as before; nodes on the default web port have no port in their URL
+                rx['url'] = re.sub(r"^https?://", "", u"%s" % (node.get("url", u""),)).strip().rstrip("/")
+                if not rx['url']:
+                    continue
+                if ':' not in rx['url']:
+                    rx['url'] += ":80"
+                if rx["fixes_min"].isdigit() and int(rx["fixes_min"]) > 20:
                     out.append(rx)
             json_kiwisdr = json.dumps(out, ensure_ascii=False)
             json_data = json.loads(json_kiwisdr)
 
-            # Analyse the kiwisdr.com/public JSON and create directTDoA db file
+            # Analyse the KiwiSDR listing JSON and create directTDoA db file
             with codecs.open('directTDoA_server_list.tmp', 'wb', encoding='utf8') as db_file:
                 db_file.write("[\n")
                 # line by line
